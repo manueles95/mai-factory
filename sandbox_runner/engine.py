@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from .store import STEPS
@@ -20,6 +20,8 @@ from .store import STEPS
 IMAGE = "agent-sandbox-base:latest"
 LABEL = "managed-by=agent-sandbox-runner"
 DEMO = "demo://sample-app"
+DEVIN_API_BASE = "https://api.devin.ai/v1"
+DEVIN_TERMINAL = {"finished", "blocked", "expired", "stopped", "suspend_requested"}
 OWNER_REPO = re.compile(r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 
 
@@ -29,6 +31,26 @@ class CommandError(RuntimeError):
 
 class Cancelled(RuntimeError):
     pass
+
+
+def devin_request(api_base, api_key, method, path, payload=None, *, timeout=30):
+    parts = urlsplit(api_base)
+    connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    api = connection(parts.hostname, parts.port, timeout=timeout)
+    try:
+        api.request(method, f"{parts.path.rstrip('/')}{path}",
+                    body=json.dumps(payload) if payload is not None else None,
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+                             "Accept": "application/json"})
+        response = api.getresponse()
+        if not 200 <= response.status < 300:
+            raise CommandError(f"Devin API returned HTTP {response.status}.")
+        result = json.loads(response.read(1_000_000))
+        if not isinstance(result, dict):
+            raise CommandError("Devin API returned an invalid response.")
+        return result
+    finally:
+        api.close()
 
 
 def command(args, *, env=None, timeout=30, binary=False):
@@ -91,21 +113,26 @@ def github_repo(url):
 
 
 class SandboxRunner:
-    def __init__(self, store, data_dir):
+    def __init__(self, store, data_dir, *, devin_poll_interval=5.0, devin_timeout=1800):
         self.store = store
         self.data_dir = data_dir.resolve()
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sandbox")
         self.gate = Lock()
         self.jobs = {}
         self.demo_lock = Lock()
+        self.devin_poll_interval = devin_poll_interval
+        self.devin_timeout = devin_timeout
 
-    def start(self, options, token):
+    def start(self, options, token=None, devin_api_key=None):
         run_id = uuid4().hex
         cancelled = Event()
         with self.gate:
             run = self.store.create(run_id, options)
             self.jobs[run_id] = cancelled
-            self.pool.submit(self._run, run, token, cancelled)
+            if run["agent_mode"] == "devin":
+                self.pool.submit(self._run_devin, run, devin_api_key, cancelled)
+            else:
+                self.pool.submit(self._run, run, token, cancelled)
         return run
 
     def log(self, run_id, message):
@@ -253,6 +280,10 @@ class SandboxRunner:
         run = self.store.get(run_id)
         if run["steps"]["teardown"]["status"] == "succeeded":
             return
+        if run["agent_mode"] == "devin":
+            self.store.update(run_id, step=("teardown", "succeeded"),
+                              log="Devin manages its own sandbox teardown.\n")
+            return
         self.store.update(run_id, step=("teardown", "running"))
         filters = ["--filter", f"label={LABEL}", "--filter", f"label=run-id={run_id}"]
         try:
@@ -277,13 +308,122 @@ class SandboxRunner:
             if run["status"] == "queued":
                 self.jobs.pop(run_id, None)
                 message = "Run cancelled before provisioning."
+                log = f"{message}\n"
+                if run["agent_mode"] == "devin":
+                    log += "Devin manages its own sandbox teardown.\n"
                 return self.store.update(
-                    run_id, status="cancelled", error=message, log=f"{message}\n",
+                    run_id, status="cancelled", error=message, log=log,
                     steps={step: {"status": "succeeded" if step == "teardown" else "skipped"} for step in STEPS},
-                    container={"id": None, "status": "torn_down"},
+                    container=(run["container"] if run["agent_mode"] == "devin"
+                               else {"id": None, "status": "torn_down"}),
                 )
             self._teardown(run_id)
+            if run["agent_mode"] == "devin" and run["status"] == "running":
+                return self.store.update(run_id, status="cancelled", error="Run stopped by manual teardown.")
         return self.store.get(run_id)
+
+    def _run_devin(self, run, devin_api_key, cancelled):
+        run_id = run["id"]
+        key = devin_api_key or os.environ.get("DEVIN_API_KEY")
+        api_base = run.get("devin_api_base", DEVIN_API_BASE)
+        deadline = monotonic() + self.devin_timeout
+        stage = "provision"
+        status = "succeeded"
+        error = None
+        pr = None
+
+        def redact(value):
+            if not isinstance(value, str):
+                return None
+            return value.replace(key, "[redacted]") if key else value
+
+        def check_cancelled():
+            if cancelled.is_set():
+                raise Cancelled("Run stopped by manual teardown.")
+
+        def request(method, path, payload=None):
+            check_cancelled()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise CommandError(f"Devin session timed out after {self.devin_timeout} seconds.")
+            return devin_request(api_base, key, method, path, payload, timeout=min(30, remaining))
+
+        def reported_pr(response):
+            details = response.get("pull_request")
+            if isinstance(details, dict) and isinstance(details.get("url"), str) and details["url"]:
+                return {"title": redact(details.get("title")), "body": redact(details.get("body")),
+                        "branch": None, "commit_sha": None, "url": redact(details["url"]), "kind": "devin"}
+            return None
+
+        with self.gate:
+            if cancelled.is_set():
+                return
+            self.store.update(run_id, status="running", step=(stage, "running"))
+        try:
+            if not key:
+                raise CommandError("Devin API key is required. Set it in the factory config or DEVIN_API_KEY environment variable.")
+            context = f"Repository: {run['repo_url']} (base branch: {run['base_branch']})"
+            prompt = "\n\n".join(filter(None, (run.get("devin_prompt_prefix"), context, run["task_prompt"])))
+            payload = {"prompt": prompt}
+            if run.get("devin_playbook_id"):
+                payload["playbook_id"] = run["devin_playbook_id"]
+            if run.get("factory_name"):
+                payload["tags"] = ["mai-factory", run["factory_name"]]
+            response = request("POST", "/sessions", payload)
+            session_id = response.get("session_id") or response.get("id")
+            if not isinstance(session_id, str) or not session_id:
+                raise CommandError("Devin API did not return a session ID.")
+            session = {"id": redact(session_id), "url": redact(response.get("url")), "status": "working"}
+            self.store.update(run_id, step=(stage, "succeeded"), devin_session=session,
+                              log=f"Started Devin session: {session['url'] or session['id']}\n")
+            pr = reported_pr(response)
+            stage = "clone"
+            check_cancelled()
+            self.store.update(run_id, step=(stage, "succeeded"),
+                              log="Devin manages repository cloning in its own sandbox.\n")
+            stage = "run_agent"
+            self.store.update(run_id, step=(stage, "running"))
+            while True:
+                response = request("GET", f"/sessions/{quote(session_id, safe='')}")
+                pr = reported_pr(response) or pr
+                session_status = response.get("status_enum")
+                if not isinstance(session_status, str) or not session_status:
+                    raise CommandError("Devin API did not return a session status.")
+                safe_status = redact(session_status)
+                if safe_status != session["status"]:
+                    session["status"] = safe_status
+                    self.store.update(run_id, devin_session=session, log=f"Devin session status: {safe_status}.\n")
+                check_cancelled()
+                if session_status in DEVIN_TERMINAL:
+                    break
+                cancelled.wait(min(self.devin_poll_interval, max(0, deadline - monotonic())))
+            if session_status != "finished":
+                raise CommandError(f"Devin session ended with status: {session_status}.")
+            self.store.update(run_id, step=(stage, "succeeded"))
+        except Exception as exc:
+            status = "cancelled" if cancelled.is_set() else "failed"
+            error = redact(str(exc))
+            self.store.update(run_id, step=(stage, status), log=f"{error}\n")
+            if stage == "provision":
+                self.store.update(run_id, step=("clone", "skipped"))
+            if stage != "run_agent":
+                self.store.update(run_id, step=("run_agent", "skipped"))
+        finally:
+            if pr:
+                self.store.update(run_id, step=("push_pr", "succeeded"), pr=pr,
+                                  log=f"Recorded Devin PR: {pr['url']}\n")
+            elif status == "succeeded":
+                self.store.update(run_id, step=("push_pr", "succeeded"),
+                                  log="Devin did not report a PR URL.\n")
+            else:
+                self.store.update(run_id, step=("push_pr", "skipped"))
+            with self.gate:
+                self._teardown(run_id)
+                if cancelled.is_set() and status == "succeeded":
+                    status = "cancelled"
+                    error = "Run stopped by manual teardown."
+                self.store.update(run_id, status=status, error=error)
+                self.jobs.pop(run_id, None)
 
     def _run(self, run, token, cancelled):
         run_id = run["id"]
