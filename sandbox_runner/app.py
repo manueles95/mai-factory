@@ -188,7 +188,7 @@ def create_app(data_dir=None):
         try:
             yield
         finally:
-            app.state.runner.pool.shutdown()
+            app.state.runner.shutdown()
 
     app = FastAPI(title="Agent Sandbox Runner", lifespan=lifespan, docs_url=None, redoc_url=None)
     factory_gate = Lock()

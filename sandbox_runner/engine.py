@@ -119,6 +119,7 @@ class SandboxRunner:
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sandbox")
         self.gate = Lock()
         self.jobs = {}
+        self.stopping = Event()
         self.demo_lock = Lock()
         self.devin_poll_interval = devin_poll_interval
         self.devin_timeout = devin_timeout
@@ -127,6 +128,8 @@ class SandboxRunner:
         run_id = uuid4().hex
         cancelled = Event()
         with self.gate:
+            if self.stopping.is_set():
+                raise RuntimeError("Sandbox runner is shutting down.")
             run = self.store.create(run_id, options)
             self.jobs[run_id] = cancelled
             if run["agent_mode"] == "devin":
@@ -134,6 +137,13 @@ class SandboxRunner:
             else:
                 self.pool.submit(self._run, run, token, cancelled)
         return run
+
+    def shutdown(self):
+        with self.gate:
+            self.stopping.set()
+            for cancelled in self.jobs.values():
+                cancelled.set()
+        self.pool.shutdown(wait=True)
 
     def log(self, run_id, message):
         self.store.update(run_id, log=message)
@@ -300,23 +310,37 @@ class SandboxRunner:
                                      "status": "torn_down"},
                           log="Verified that no sandbox container remains.\n")
 
+    def _cancel_queued(self, run, message):
+        run_id = run["id"]
+        self.jobs.pop(run_id, None)
+        log = f"{message}\n"
+        if run["agent_mode"] == "devin":
+            log += "Devin manages its own sandbox teardown.\n"
+        return self.store.update(
+            run_id, status="cancelled", error=message, log=log,
+            steps={step: {"status": "succeeded" if step == "teardown" else "skipped"} for step in STEPS},
+            container=(run["container"] if run["agent_mode"] == "devin"
+                       else {"id": None, "status": "torn_down"}),
+        )
+
+    def _begin_run(self, run, cancelled, *, step=None):
+        with self.gate:
+            if self.stopping.is_set():
+                if run["id"] in self.jobs:
+                    self._cancel_queued(run, "Run cancelled before provisioning because the runner is shutting down.")
+                return False
+            if cancelled.is_set():
+                return False
+            self.store.update(run["id"], status="running", step=step)
+        return True
+
     def teardown(self, run_id):
         with self.gate:
             if run_id in self.jobs:
                 self.jobs[run_id].set()
             run = self.store.get(run_id)
             if run["status"] == "queued":
-                self.jobs.pop(run_id, None)
-                message = "Run cancelled before provisioning."
-                log = f"{message}\n"
-                if run["agent_mode"] == "devin":
-                    log += "Devin manages its own sandbox teardown.\n"
-                return self.store.update(
-                    run_id, status="cancelled", error=message, log=log,
-                    steps={step: {"status": "succeeded" if step == "teardown" else "skipped"} for step in STEPS},
-                    container=(run["container"] if run["agent_mode"] == "devin"
-                               else {"id": None, "status": "torn_down"}),
-                )
+                return self._cancel_queued(run, "Run cancelled before provisioning.")
             self._teardown(run_id)
             if run["agent_mode"] == "devin" and run["status"] == "running":
                 return self.store.update(run_id, status="cancelled", error="Run stopped by manual teardown.")
@@ -355,10 +379,8 @@ class SandboxRunner:
                         "branch": None, "commit_sha": None, "url": redact(details["url"]), "kind": "devin"}
             return None
 
-        with self.gate:
-            if cancelled.is_set():
-                return
-            self.store.update(run_id, status="running", step=(stage, "running"))
+        if not self._begin_run(run, cancelled, step=(stage, "running")):
+            return
         try:
             if not key:
                 raise CommandError("Devin API key is required. Set it in the factory config or DEVIN_API_KEY environment variable.")
@@ -403,7 +425,8 @@ class SandboxRunner:
             self.store.update(run_id, step=(stage, "succeeded"))
         except Exception as exc:
             status = "cancelled" if cancelled.is_set() else "failed"
-            error = redact(str(exc))
+            error = ("Run stopped because the runner is shutting down."
+                     if status == "cancelled" and self.stopping.is_set() else redact(str(exc)))
             self.store.update(run_id, step=(stage, status), log=f"{error}\n")
             if stage == "provision":
                 self.store.update(run_id, step=("clone", "skipped"))
@@ -422,7 +445,8 @@ class SandboxRunner:
                 self._teardown(run_id)
                 if cancelled.is_set() and status == "succeeded":
                     status = "cancelled"
-                    error = "Run stopped by manual teardown."
+                    error = ("Run stopped because the runner is shutting down."
+                             if self.stopping.is_set() else "Run stopped by manual teardown.")
                 self.store.update(run_id, status=status, error=error)
                 self.jobs.pop(run_id, None)
 
@@ -438,10 +462,8 @@ class SandboxRunner:
                 raise Cancelled("Run stopped by manual teardown.")
             self.store.update(run_id, step=(step, "running"))
 
-        with self.gate:
-            if cancelled.is_set():
-                return
-            self.store.update(run_id, status="running")
+        if not self._begin_run(run, cancelled):
+            return
         try:
             begin(stage)
             target = self._demo_repo() if run["repo_url"] == DEMO else None

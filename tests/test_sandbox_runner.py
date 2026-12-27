@@ -2,7 +2,7 @@ import json
 import sqlite3
 import subprocess
 import time
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 from fastapi.testclient import TestClient
@@ -473,3 +473,68 @@ def test_devin_manual_teardown_cancels_polling_without_docker(client, monkeypatc
     assert stopped.json()["steps"]["teardown"]["status"] == "succeeded"
     run = wait_for(client, run_id, lambda row: row["steps"]["run_agent"]["status"] == "cancelled")
     assert run["devin_session"]["id"] == "long-running"
+
+
+def test_runner_shutdown_interrupts_devin_poll(client, monkeypatch):
+    polling = Event()
+    runner = client.app.state.runner
+    runner.devin_poll_interval = 4
+
+    class PollEvent(Event):
+        def wait(self, timeout=None):
+            polling.set()
+            return super().wait(timeout)
+
+    def request(api_base, key, method, path, payload, **kwargs):
+        if method == "POST":
+            return {"session_id": "shutdown-session"}
+        return {"status_enum": "finished" if polling.is_set() else "working"}
+
+    monkeypatch.setattr(engine, "Event", PollEvent)
+    monkeypatch.setattr(engine, "devin_request", request)
+    response = client.post("/api/runs", json={
+        "task_prompt": "Wait for shutdown.", "agent_mode": "devin", "devin_api_key": "fake-key",
+    })
+    assert response.status_code == 202 and polling.wait(5)
+    started_at = time.monotonic()
+    runner.shutdown()
+    assert time.monotonic() - started_at < 2
+    run = client.get(f"/api/runs/{response.json()['id']}").json()
+    assert run["status"] == "cancelled"
+    assert run["steps"]["teardown"]["status"] == "succeeded"
+
+
+def test_runner_shutdown_does_not_start_queued_runs(client, monkeypatch):
+    runner = client.app.state.runner
+    release = Event()
+    for _ in range(4):
+        runner.pool.submit(release.wait)
+    calls = []
+
+    def unexpected_call(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("Queued runs must not start during shutdown.")
+
+    monkeypatch.setattr(engine, "devin_request", unexpected_call)
+    monkeypatch.setattr(engine, "command", unexpected_call)
+    shutdown = Thread(target=runner.shutdown)
+    try:
+        run_ids = []
+        for mode in ("devin", "demo_agent"):
+            response = client.post("/api/runs", json={
+                "task_prompt": "Stay queued.", "agent_mode": mode, "devin_api_key": "fake-key",
+            })
+            assert response.status_code == 202
+            run_id = response.json()["id"]
+            assert runner.store.get(run_id)["status"] == "queued"
+            run_ids.append(run_id)
+        shutdown.start()
+        assert runner.stopping.wait(5)
+    finally:
+        release.set()
+        if shutdown.ident is not None:
+            shutdown.join(5)
+    assert not shutdown.is_alive()
+    assert not calls
+    for run_id in run_ids:
+        assert runner.store.get(run_id)["status"] == "cancelled"
