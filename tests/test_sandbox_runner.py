@@ -1,11 +1,12 @@
 import subprocess
 import time
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sandbox_runner.app import create_app
-from sandbox_runner.engine import DEMO, LABEL, github_repo, health
+from sandbox_runner.engine import DEMO, LABEL, CommandError, SandboxRunner, github_repo, health
 from sandbox_runner.store import STEPS
 
 
@@ -164,3 +165,90 @@ def test_github_repo_identification():
     assert github_repo("https://github.com/owner/project") == ("owner", "project")
     assert github_repo("https://github.com/owner/project.git/") == ("owner", "project")
     assert github_repo("https://github.com.example/owner/project") is None
+
+
+@pytest.mark.parametrize("port", ["not-a-port", "65536", "0", ""])
+def test_invalid_repo_port_is_rejected_before_launch(client, port):
+    response = client.post("/api/runs", json={
+        "repo_url": f"https://example.com:{port}/repo", "task_prompt": "A task",
+    })
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "repo_url"]
+    assert "port" in response.json()["detail"][0]["msg"]
+    assert client.get("/api/runs").json() == []
+
+
+def test_whitespace_only_fields_get_distinct_errors(client):
+    response = client.post("/api/runs", json={key: " \n\t " for key in ("repo_url", "base_branch", "task_prompt")})
+    assert response.status_code == 422
+    assert {issue["loc"][-1]: issue["msg"] for issue in response.json()["detail"]} == {
+        "repo_url": "Repo URL is required.",
+        "base_branch": "Base Branch is required.",
+        "task_prompt": "Task Prompt is required.",
+    }
+    assert client.get("/api/runs").json() == []
+
+
+def test_clone_auth_failure_has_helpful_error_and_raw_logs(client, monkeypatch, docker_ready):
+    git_output = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+
+    def failing_clone(self, run_id, *args, **kwargs):
+        assert args[0] == "clone"
+        raise CommandError(git_output)
+
+    monkeypatch.setattr(SandboxRunner, "_git", failing_clone)
+    response = client.post("/api/runs", json={
+        "repo_url": " https://github.com/owner/project.git ", "base_branch": " main ",
+        "task_prompt": " A task ", "github_token": "sample-token",
+    })
+    assert response.status_code == 202
+    run = wait_for(client, response.json()["id"], terminal)
+    assert (run["repo_url"], run["base_branch"], run["task_prompt"]) == (
+        "https://github.com/owner/project.git", "main", "A task",
+    )
+    assert run["status"] == "failed" and run["steps"]["clone"]["status"] == "failed"
+    assert run["error"] == "Git authentication failed. Check your GitHub token, or leave it blank for public repositories."
+    assert git_output in run["logs"]
+    assert not container_ids(run["id"])
+
+
+def test_favicon_is_an_svg(client):
+    response = client.get("/favicon.ico")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/svg+xml"
+    assert response.text.startswith("<svg")
+
+
+def test_teardown_cancels_a_queued_run_without_starting_it(client, monkeypatch):
+    runner = client.app.state.runner
+    release = Event()
+    drained = Event()
+    entered = runner._run
+
+    def track_worker(*args):
+        try:
+            entered(*args)
+        finally:
+            drained.set()
+
+    monkeypatch.setattr(runner, "_run", track_worker)
+    for _ in range(4):
+        runner.pool.submit(release.wait)
+    try:
+        launched = client.post("/api/runs", json={"task_prompt": "Cancel before any container starts."})
+        assert launched.status_code == 202
+        run_id = launched.json()["id"]
+        assert client.get(f"/api/runs/{run_id}").json()["status"] == "queued"
+        response = client.post(f"/api/runs/{run_id}/teardown")
+        assert response.status_code == 200
+        cancelled = response.json()
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["container"] == {"id": None, "status": "torn_down"}
+        assert cancelled["steps"] == {
+            step: {"status": "succeeded" if step == "teardown" else "skipped"} for step in STEPS
+        }
+    finally:
+        release.set()
+    assert drained.wait(5)
+    assert client.get(f"/api/runs/{run_id}").json() == cancelled
+    assert client.post(f"/api/runs/{run_id}/teardown").json() == cancelled

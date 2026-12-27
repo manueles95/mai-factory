@@ -101,11 +101,11 @@ class SandboxRunner:
 
     def start(self, options, token):
         run_id = uuid4().hex
-        run = self.store.create(run_id, options)
         cancelled = Event()
         with self.gate:
+            run = self.store.create(run_id, options)
             self.jobs[run_id] = cancelled
-        self.pool.submit(self._run, run, token, cancelled)
+            self.pool.submit(self._run, run, token, cancelled)
         return run
 
     def log(self, run_id, message):
@@ -273,6 +273,15 @@ class SandboxRunner:
         with self.gate:
             if run_id in self.jobs:
                 self.jobs[run_id].set()
+            run = self.store.get(run_id)
+            if run["status"] == "queued":
+                self.jobs.pop(run_id, None)
+                message = "Run cancelled before provisioning."
+                return self.store.update(
+                    run_id, status="cancelled", error=message, log=f"{message}\n",
+                    steps={step: {"status": "succeeded" if step == "teardown" else "skipped"} for step in STEPS},
+                    container={"id": None, "status": "torn_down"},
+                )
             self._teardown(run_id)
         return self.store.get(run_id)
 
@@ -288,7 +297,10 @@ class SandboxRunner:
                 raise Cancelled("Run stopped by manual teardown.")
             self.store.update(run_id, step=(step, "running"))
 
-        self.store.update(run_id, status="running")
+        with self.gate:
+            if cancelled.is_set():
+                return
+            self.store.update(run_id, status="running")
         try:
             begin(stage)
             target = self._demo_repo() if run["repo_url"] == DEMO else None
@@ -332,11 +344,17 @@ class SandboxRunner:
             self.store.update(run_id, step=(stage, "succeeded"))
         except Exception as exc:
             status = "cancelled" if cancelled.is_set() else "failed"
-            error = str(exc)
+            raw_error = str(exc)
             if token:
                 for secret in (token, git_credentials(token)["GIT_CONFIG_VALUE_0"].split()[-1]):
-                    error = error.replace(secret, "[redacted]")
-            self.store.update(run_id, step=(stage, status), log=f"{error}\n")
+                    raw_error = raw_error.replace(secret, "[redacted]")
+            error = raw_error
+            auth_markers = ("could not read username", "terminal prompts disabled", "authentication failed")
+            if stage == "clone" and status == "failed" and isinstance(exc, CommandError) and any(
+                marker in raw_error.lower() for marker in auth_markers
+            ):
+                error = "Git authentication failed. Check your GitHub token, or leave it blank for public repositories."
+            self.store.update(run_id, step=(stage, status), log=f"{raw_error}\n")
             for step in STEPS[STEPS.index(stage) + 1:-1]:
                 self.store.update(run_id, step=(step, "skipped"))
         finally:

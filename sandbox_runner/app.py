@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .engine import DEMO, CommandError, SandboxRunner, containers, github_repo, health
@@ -16,6 +16,11 @@ from .store import RunStore
 
 
 ROOT = Path(__file__).resolve().parent
+REQUIRED_FIELDS = {
+    "repo_url": "Repo URL",
+    "base_branch": "Base Branch",
+    "task_prompt": "Task Prompt",
+}
 
 
 class LaunchOptions(BaseModel):
@@ -25,18 +30,36 @@ class LaunchOptions(BaseModel):
     base_branch: str = Field(default="main", min_length=1, max_length=200)
     task_prompt: str = Field(min_length=1, max_length=8000)
     agent_mode: Literal["demo_agent", "custom_command"] = "demo_agent"
-    custom_command: str = Field(default="", max_length=8000)
+    custom_command: str = Field(default="", max_length=8000, validate_default=True)
     github_token: SecretStr | None = Field(default=None, max_length=512)
     cpu_limit: float = Field(default=1, ge=0.25, le=4)
     memory_mb: int = Field(default=512, ge=128, le=4096)
     auto_teardown: bool = True
+
+    @field_validator("repo_url", "base_branch", "task_prompt", mode="before")
+    @classmethod
+    def trim_required(cls, value, info: ValidationInfo):
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError(f"{REQUIRED_FIELDS[info.field_name]} is required.")
+        return value
 
     @field_validator("repo_url")
     @classmethod
     def validate_repo(cls, url):
         if url == DEMO:
             return url
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            raise ValueError("Enter a valid Git HTTPS URL.") from None
+        try:
+            port = parts.port
+        except ValueError:
+            raise ValueError("Repo URL port must be an integer from 1 to 65535.") from None
+        if port == 0 or parts.netloc.endswith(":"):
+            raise ValueError("Repo URL port must be an integer from 1 to 65535.")
         if (parts.scheme != "https" or not parts.hostname or not parts.path.strip("/")
                 or parts.username is not None or parts.password is not None
                 or parts.query or parts.fragment or re.search(r"[\s\\\x00-\x1f]", url)):
@@ -59,6 +82,13 @@ class LaunchOptions(BaseModel):
             raise ValueError("Null bytes are not supported.")
         return value
 
+    @field_validator("custom_command")
+    @classmethod
+    def validate_command(cls, value, info: ValidationInfo):
+        if info.data.get("agent_mode") == "custom_command" and not value:
+            raise ValueError("Enter a shell command for Custom Command mode.")
+        return value
+
     @field_validator("github_token", mode="before")
     @classmethod
     def validate_token(cls, value):
@@ -66,13 +96,12 @@ class LaunchOptions(BaseModel):
             raise ValueError("A GitHub token cannot contain whitespace or control characters.")
         return value
 
-    @model_validator(mode="after")
-    def validate_mode(self):
-        if self.agent_mode == "custom_command" and not self.custom_command:
-            raise ValueError("Enter a shell command for Custom Command mode.")
-        if self.github_token and not github_repo(self.repo_url):
+    @field_validator("github_token")
+    @classmethod
+    def validate_token_repo(cls, value, info: ValidationInfo):
+        if value and "repo_url" in info.data and not github_repo(info.data["repo_url"]):
             raise ValueError("A GitHub token requires an https://github.com/OWNER/REPO URL.")
-        return self
+        return value
 
 
 def create_app(data_dir=None):
@@ -113,7 +142,8 @@ def create_app(data_dir=None):
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
         return JSONResponse(
-            {"detail": [{key: issue[key] for key in ("loc", "msg", "type")} for issue in exc.errors()]},
+            {"detail": [{"loc": issue["loc"], "msg": issue["msg"].removeprefix("Value error, "),
+                         "type": issue["type"]} for issue in exc.errors()]},
             status_code=422,
         )
 
@@ -126,6 +156,10 @@ def create_app(data_dir=None):
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(ROOT / "static" / "index.html")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return FileResponse(ROOT / "static" / "favicon.svg", media_type="image/svg+xml")
 
     @app.get("/api/health")
     def get_health():
