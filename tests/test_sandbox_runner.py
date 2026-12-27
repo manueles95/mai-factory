@@ -403,6 +403,21 @@ def test_devin_terminal_status_without_docker(client, monkeypatch, status):
         assert run["pr"] is None
 
 
+@pytest.mark.parametrize("payload", [{"status": "finished"}, {"status_enum": None, "status": "Finished"}])
+def test_devin_falls_back_to_status(client, monkeypatch, payload):
+    def request(api_base, key, method, path, body, **kwargs):
+        return {"session_id": "fallback-status"} if method == "POST" else payload
+
+    monkeypatch.setattr(engine, "devin_request", request)
+    response = client.post("/api/runs", json={
+        "task_prompt": "Do work.", "agent_mode": "devin", "devin_api_key": "fake-key",
+    })
+    assert response.status_code == 202
+    run = wait_for(client, response.json()["id"], terminal)
+    assert run["status"] == "succeeded"
+    assert run["devin_session"]["status"] == "finished"
+
+
 @pytest.mark.parametrize("key", [None, "secret-developer-key"])
 def test_devin_run_reports_missing_key_or_redacted_failure(client, monkeypatch, key):
     monkeypatch.delenv("DEVIN_API_KEY", raising=False)

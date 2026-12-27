@@ -386,9 +386,10 @@ class SandboxRunner:
             while True:
                 response = request("GET", f"/sessions/{quote(session_id, safe='')}")
                 pr = reported_pr(response) or pr
-                session_status = response.get("status_enum")
-                if not isinstance(session_status, str) or not session_status:
+                raw_status = response.get("status_enum") or response.get("status") or ""
+                if not isinstance(raw_status, str) or not raw_status.strip():
                     raise CommandError("Devin API did not return a session status.")
+                session_status = raw_status.strip().lower()
                 safe_status = redact(session_status)
                 if safe_status != session["status"]:
                     session["status"] = safe_status
