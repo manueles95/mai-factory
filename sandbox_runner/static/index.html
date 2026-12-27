@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Sandbox Runner</title>
+  <style>
+    :root {
+      color-scheme: dark; --bg: #0b1117; --panel: #111a23; --inset: #0b131b;
+      --line: #283644; --text: #e9f1f7; --muted: #a2b1bf; --green: #76e6aa; --amber: #f4c376;
+      --red: #ff9b9d; --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--text); font: 14px/1.5 system-ui, sans-serif; background: var(--bg); }
+    [hidden] { display: none !important; }
+    a { color: var(--green); }
+    button, input, select, textarea { font: inherit; }
+    button, input, select, textarea { border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
+    button { background: #182532; cursor: pointer; padding: 8px 12px; font-weight: 650; }
+    button:hover:not(:disabled) { border-color: #82a2b8; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+    header { background: #0f1821; border-bottom: 1px solid var(--line); }
+    .wrap { max-width: 1270px; margin: auto; padding-inline: 26px; }
+    .topbar { min-height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand, .health, .panel-head, .tabs, .presets, .container-row { display: flex; align-items: center; gap: 10px; }
+    .brand { font-weight: 750; }
+    .mark { display: grid; place-items: center; width: 35px; height: 35px; background: #16372c; border-radius: 8px; color: var(--green); font: 700 15px var(--mono); }
+    .health { justify-content: flex-end; flex-wrap: wrap; }
+    .pill { background: #1b2936; border-radius: 20px; padding: 4px 10px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .pill[data-state="succeeded"], .pill[data-state="torn_down"] { background: #14352a; color: var(--green); }
+    .pill[data-state="running"], .pill[data-state="queued"] { background: #382d1e; color: var(--amber); }
+    .pill[data-state="failed"], .pill[data-state="cancelled"] { background: #3d252e; color: var(--red); }
+    .intro { margin: 31px 0 24px; }
+    .kicker { color: var(--green); font: 650 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; }
+    h1 { margin: 5px 0; font-size: clamp(29px, 5vw, 41px); letter-spacing: -.04em; line-height: 1.15; }
+    h2 { margin: 0; font-size: 17px; letter-spacing: -.015em; }
+    p { margin: 6px 0; }
+    .muted, small { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: minmax(315px, 355px) minmax(0, 1fr); align-items: start; gap: 18px; padding-bottom: 30px; }
+    .stack { display: grid; gap: 18px; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+    .panel-head { padding: 15px 17px; justify-content: space-between; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .body { padding: 17px; }
+    form { display: grid; gap: 12px; }
+    .presets { flex-wrap: wrap; }
+    .presets button { font-size: 12px; padding: 6px 9px; }
+    label { display: grid; gap: 4px; font-weight: 620; font-size: 12px; }
+    input, select, textarea { width: 100%; min-width: 0; padding: 8px 9px; background: var(--inset); }
+    textarea { resize: vertical; min-height: 66px; }
+    input[type="checkbox"] { width: auto; accent-color: var(--green); margin: 0; }
+    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .check { display: flex; align-items: center; gap: 8px; }
+    .primary { color: #082016; background: var(--green); border-color: var(--green); }
+    .error { color: var(--red); overflow-wrap: anywhere; }
+    #runs { display: grid; padding: 8px; gap: 4px; max-height: 310px; overflow: auto; }
+    .run { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; text-align: left; gap: 8px; background: transparent; border-color: transparent; }
+    .run[aria-pressed="true"] { border-color: #4e8a76; background: #172d2b; }
+    .run span:first-child { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+    .empty { color: var(--muted); padding: 25px 14px; text-align: center; }
+    .inspector { min-height: 455px; }
+    #run-title { overflow-wrap: anywhere; }
+    code { font: 12px var(--mono); overflow-wrap: anywhere; }
+    .steps { list-style: none; padding: 0; margin: 0 0 14px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; }
+    .steps li { background: var(--inset); border-radius: 7px; border-top: 3px solid var(--line); padding: 8px 7px; min-width: 0; overflow-wrap: anywhere; }
+    .steps li[data-state="succeeded"] { border-color: var(--green); }
+    .steps li[data-state="running"] { border-color: var(--amber); }
+    .steps li[data-state="failed"], .steps li[data-state="cancelled"] { border-color: var(--red); }
+    .steps strong, .steps small { display: block; }
+    .steps strong { font-size: 12px; }
+    .steps small { font-size: 11px; }
+    .container-row { flex-wrap: wrap; min-height: 33px; }
+    .danger { margin-left: auto; color: var(--red); }
+    .tabs { border-bottom: 1px solid var(--line); margin-top: 17px; }
+    .tabs button { background: transparent; color: var(--muted); border: 0; border-radius: 0; border-bottom: 2px solid transparent; }
+    .tabs [aria-pressed="true"] { color: var(--text); border-color: var(--green); }
+    pre { min-height: 220px; max-height: 460px; overflow: auto; margin: 12px 0 0; background: var(--inset); border: 1px solid var(--line); border-radius: 8px; padding: 13px; font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #logs { color: #b5e5cc; }
+    .diff-line { display: block; min-height: 1em; }
+    .diff-add { background: #123027; color: var(--green); }
+    .diff-remove { background: #381f29; color: var(--red); }
+    .diff-hunk { color: #98d0ff; }
+    #pr-meta { display: grid; gap: 4px; margin: 12px 0; overflow-wrap: anywhere; }
+    #pr-body { white-space: pre-wrap; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 430px) { .wrap { padding-inline: 12px; } .body { padding: 11px; } .steps { gap: 3px; } .steps li { padding-inline: 4px; } }
+  </style>
+</head>
+<body>
+  <header><div class="wrap topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">&gt;_</span> Agent Sandbox Runner</div>
+    <div class="health"><span id="docker" class="pill">Checking Docker…</span><span id="active" class="pill">— active</span></div>
+  </div></header>
+  <main class="wrap">
+    <section class="intro">
+      <div class="kicker">Developer workspace</div>
+      <h1>Run agents in disposable sandboxes</h1>
+      <p class="muted">Clone a repository, run an agent, and review the resulting branch and diff.</p>
+    </section>
+    <div class="grid">
+      <div class="stack">
+        <section class="panel" aria-labelledby="launch-title">
+          <div class="panel-head"><h2 id="launch-title">Launch Sandbox</h2></div>
+          <div class="body">
+            <form id="launch">
+              <div class="presets">
+                <button type="button" id="demo">Demo Local Repo</button>
+                <button type="button" id="github">Custom GitHub Repo</button>
+              </div>
+              <label>Repo URL<input name="repo_url" value="demo://sample-app" placeholder="https://github.com/owner/repo" required maxlength="2048"></label>
+              <label>Base Branch<input name="base_branch" value="main" required maxlength="200"></label>
+              <label>Task Prompt<textarea name="task_prompt" maxlength="8000" required>Add a note describing how to run the sample app tests.</textarea></label>
+              <label>Agent Mode<select name="agent_mode"><option value="demo_agent">Demo Agent</option><option value="custom_command">Custom Command</option></select></label>
+              <label id="command-row" hidden>Custom Command<textarea name="custom_command" maxlength="8000" placeholder="python -m unittest"></textarea><small>Runs in /workspace. The prompt is available as SANDBOX_TASK.</small></label>
+              <label>GitHub Token (optional)<input name="github_token" type="password" autocomplete="off" maxlength="512" placeholder="Required for a live GitHub PR"></label>
+              <div class="two">
+                <label>CPU (cores)<input name="cpu_limit" type="number" min=".25" max="4" step=".25" value="1" required></label>
+                <label>Memory (MiB)<input name="memory_mb" type="number" min="128" max="4096" step="1" value="512" required></label>
+              </div>
+              <label class="check"><input name="auto_teardown" type="checkbox" checked> Auto-teardown after the run</label>
+              <p id="launch-error" class="error" role="alert" hidden></p>
+              <button class="primary" id="submit" type="submit">Launch Sandbox</button>
+            </form>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="runs-title">
+          <div class="panel-head"><h2 id="runs-title">Runs</h2><span id="count" class="pill">0 runs</span></div>
+          <div id="runs"><p class="empty">No runs yet.</p></div>
+        </section>
+      </div>
+      <section class="panel inspector" aria-labelledby="inspector-title">
+        <div class="panel-head"><h2 id="inspector-title">Live Run Inspector</h2><span id="state" class="pill" hidden></span></div>
+        <div class="body">
+          <p id="inspector-empty" class="empty">Launch a sandbox or select a run to follow its progress.</p>
+          <div id="details" hidden>
+            <p><strong id="run-title"></strong></p>
+            <p class="muted"><code id="run-repo"></code></p>
+            <ol class="steps" id="steps" aria-label="Pipeline progress"></ol>
+            <div class="container-row">
+              <span class="muted">Container</span><span id="container-state" class="pill"></span><code id="container-id"></code>
+              <button id="teardown" class="danger" type="button" hidden>Tear Down</button>
+            </div>
+            <p id="run-error" class="error" role="alert" hidden></p>
+            <p id="teardown-error" class="error" role="alert" hidden></p>
+            <div class="tabs" aria-label="Inspector view">
+              <button id="logs-tab" type="button" aria-pressed="true" aria-controls="logs">Live Logs</button>
+              <button id="pr-tab" type="button" aria-pressed="false" aria-controls="pr-view">PR &amp; Diff</button>
+            </div>
+            <pre id="logs" tabindex="0" aria-label="Run logs">Waiting for output…</pre>
+            <div id="pr-view" hidden>
+              <div id="pr-meta">
+                <strong id="pr-title"></strong><code id="pr-commit"></code>
+                <span id="pr-body" class="muted"></span><a id="pr-link" target="_blank" rel="noopener noreferrer" hidden>Open GitHub pull request ↗</a>
+              </div>
+              <pre id="diff" tabindex="0" aria-label="Git diff"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const form = $('launch');
+    const field = (name) => form.elements.namedItem(name);
+    const steps = [
+      ['provision', 'Provision'], ['clone', 'Clone'], ['run_agent', 'Agent'], ['push_pr', 'Push PR'], ['teardown', 'Teardown'],
+    ];
+    const labels = { not_started: 'Not Started', torn_down: 'Torn Down' };
+    let selected = null;
+    let runs = [];
+    let listKey = '';
+    let pollTimer;
+    let pollVersion = 0;
+    let teardownBusy = false;
+
+    function label(state) {
+      return labels[state] || state[0].toUpperCase() + state.slice(1);
+    }
+    function pill(node, state, text = label(state)) {
+      node.dataset.state = state;
+      node.textContent = text;
+    }
+    function error(id, message) {
+      $(id).textContent = message || '';
+      $(id).hidden = !message;
+    }
+    async function api(path, options) {
+      const response = await fetch(path, options);
+      if (response.ok) return response.json();
+      const result = await response.json().catch(() => ({}));
+      const detail = Array.isArray(result.detail) ? result.detail.map((entry) => entry.msg).join(' ') : result.detail;
+      throw new Error(detail || 'Request failed (' + response.status + ').');
+    }
+    function renderList() {
+      const key = JSON.stringify([selected, runs]);
+      if (key === listKey) return;
+      listKey = key;
+      $('count').textContent = runs.length + (runs.length === 1 ? ' run' : ' runs');
+      $('runs').replaceChildren();
+      if (!runs.length) {
+        const empty = document.createElement('p');
+        empty.className = 'empty';
+        empty.textContent = 'No runs yet.';
+        $('runs').append(empty);
+      }
+      for (const run of runs) {
+        const button = document.createElement('button');
+        button.className = 'run';
+        button.type = 'button';
+        button.setAttribute('aria-pressed', String(run.id === selected));
+        const title = document.createElement('span');
+        title.textContent = run.task_prompt;
+        title.title = run.task_prompt;
+        const status = document.createElement('span');
+        status.className = 'pill';
+        pill(status, run.status);
+        button.append(title, status);
+        button.addEventListener('click', () => select(run.id));
+        $('runs').append(button);
+      }
+    }
+    function renderDetails(run) {
+      $('details').hidden = false;
+      $('inspector-empty').hidden = true;
+      $('state').hidden = false;
+      pill($('state'), run.status);
+      $('run-title').textContent = run.task_prompt;
+      $('run-repo').textContent = run.repo_url + ' · ' + run.base_branch;
+      $('steps').replaceChildren(...steps.map(([key, name]) => {
+        const row = document.createElement('li');
+        row.dataset.state = run.steps[key].status;
+        const title = document.createElement('strong');
+        title.textContent = name;
+        const status = document.createElement('small');
+        status.textContent = label(run.steps[key].status);
+        row.append(title, status);
+        return row;
+      }));
+      const container = run.container;
+      pill($('container-state'), container.status);
+      $('container-id').textContent = container.id ? container.id.slice(0, 12) : '';
+      $('container-id').title = container.id || '';
+      $('teardown').hidden = container.status !== 'running' && run.steps.teardown.status !== 'failed';
+      $('teardown').disabled = teardownBusy;
+      error('run-error', run.error);
+      const logs = run.logs || 'Waiting for output…';
+      if ($('logs').textContent !== logs) {
+        $('logs').textContent = logs;
+        $('logs').scrollTop = $('logs').scrollHeight;
+      }
+      const pr = run.pr;
+      $('pr-title').textContent = pr ? (pr.kind === 'local' ? 'Local PR: ' : '') + pr.title : 'No pull request recorded.';
+      $('pr-commit').textContent = pr ? pr.branch + ' · ' + pr.commit_sha : '';
+      $('pr-body').textContent = pr ? pr.body : '';
+      $('pr-link').hidden = !pr?.url?.startsWith('https://github.com/');
+      if (!$('pr-link').hidden) $('pr-link').href = pr.url;
+      if ($('diff').dataset.rendered !== run.diff) {
+        $('diff').dataset.rendered = run.diff;
+        const lines = document.createDocumentFragment();
+        for (const line of (run.diff || 'No diff available.').split('\n')) {
+          const span = document.createElement('span');
+          span.className = 'diff-line';
+          if (line.startsWith('@@')) span.classList.add('diff-hunk');
+          else if (line.startsWith('+') && !line.startsWith('+++')) span.classList.add('diff-add');
+          else if (line.startsWith('-') && !line.startsWith('---')) span.classList.add('diff-remove');
+          span.textContent = line;
+          lines.append(span);
+        }
+        $('diff').replaceChildren(lines);
+      }
+    }
+    function tab(name) {
+      const logs = name === 'logs';
+      $('logs-tab').setAttribute('aria-pressed', String(logs));
+      $('pr-tab').setAttribute('aria-pressed', String(!logs));
+      $('logs').hidden = !logs;
+      $('pr-view').hidden = logs;
+      if (logs) $('logs').scrollTop = $('logs').scrollHeight;
+    }
+    function select(id) {
+      if (selected !== id) {
+        selected = id;
+        error('teardown-error', '');
+        teardownBusy = false;
+        $('details').hidden = true;
+        $('state').hidden = true;
+        $('inspector-empty').hidden = false;
+        $('inspector-empty').textContent = 'Loading run…';
+        tab('logs');
+      }
+      refresh();
+    }
+    async function refresh() {
+      clearTimeout(pollTimer);
+      const version = ++pollVersion;
+      const [health, history] = await Promise.allSettled([api('/api/health'), api('/api/runs')]);
+      if (version !== pollVersion) return;
+      const status = health.value;
+      if (status?.image_ready) pill($('docker'), 'succeeded', 'Docker ready');
+      else if (status?.docker_available) pill($('docker'), 'running', 'Sandbox image missing');
+      else pill($('docker'), 'failed', 'Docker unavailable');
+      $('active').textContent = (status?.active_containers ?? '—') + ' active';
+      if (history.status === 'fulfilled') runs = history.value;
+      renderList();
+      let run;
+      if (selected) {
+        try {
+          run = await api('/api/runs/' + selected);
+          if (version !== pollVersion) return;
+          renderDetails(run);
+        } catch (failure) {
+          if (version !== pollVersion) return;
+          $('inspector-empty').textContent = failure.message;
+          $('inspector-empty').hidden = false;
+        }
+      }
+      const inProgress = (item) => ['queued', 'running'].includes(item?.status);
+      pollTimer = setTimeout(refresh, inProgress(run) || runs.some(inProgress) ? 1000 : 3000);
+    }
+    function showMode() {
+      const custom = field('agent_mode').value === 'custom_command';
+      $('command-row').hidden = !custom;
+      field('custom_command').required = custom;
+    }
+    field('agent_mode').addEventListener('change', showMode);
+    $('demo').addEventListener('click', () => {
+      field('repo_url').value = 'demo://sample-app';
+      field('base_branch').value = 'main';
+      field('agent_mode').value = 'demo_agent';
+      field('github_token').value = '';
+      showMode();
+    });
+    $('github').addEventListener('click', () => {
+      field('repo_url').value = '';
+      field('base_branch').value = 'main';
+      field('repo_url').focus();
+    });
+    $('logs-tab').addEventListener('click', () => tab('logs'));
+    $('pr-tab').addEventListener('click', () => tab('pr'));
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      $('submit').disabled = true;
+      error('launch-error', '');
+      const payload = Object.fromEntries(new FormData(form));
+      payload.cpu_limit = Number(payload.cpu_limit);
+      payload.memory_mb = Number(payload.memory_mb);
+      payload.github_token = payload.github_token || null;
+      payload.auto_teardown = field('auto_teardown').checked;
+      try {
+        const run = await api('/api/runs', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        field('github_token').value = '';
+        select(run.id);
+      } catch (failure) {
+        error('launch-error', failure.message);
+      } finally {
+        $('submit').disabled = false;
+      }
+    });
+    $('teardown').addEventListener('click', async () => {
+      const id = selected;
+      teardownBusy = true;
+      $('teardown').disabled = true;
+      error('teardown-error', '');
+      try {
+        await api('/api/runs/' + id + '/teardown', { method: 'POST' });
+      } catch (failure) {
+        if (id === selected) error('teardown-error', failure.message);
+      } finally {
+        if (id === selected) {
+          teardownBusy = false;
+          refresh();
+        }
+      }
+    });
+    refresh();
+  </script>
+</body>
+</html>
