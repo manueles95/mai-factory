@@ -146,6 +146,27 @@ def test_manual_teardown_stops_active_agent(client, docker_ready):
     assert not container_ids(run_id)
 
 
+@pytest.mark.parametrize("auto_teardown", [False, True])
+def test_runner_shutdown_respects_docker_auto_teardown(client, docker_ready, auto_teardown):
+    response = client.post("/api/runs", json={
+        "task_prompt": "Wait for shutdown.", "agent_mode": "custom_command",
+        "custom_command": "echo agent-ready; sleep 20", "auto_teardown": auto_teardown,
+    })
+    assert response.status_code == 202
+    run_id = response.json()["id"]
+    try:
+        run = wait_for(client, run_id, lambda current: "agent-ready" in current["logs"] or terminal(current))
+        assert run["status"] == "running", run["logs"]
+        assert container_ids(run_id)
+        client.app.state.runner.shutdown()
+        run = client.get(f"/api/runs/{run_id}").json()
+        assert run["status"] == "cancelled"
+        assert run["steps"]["teardown"]["status"] == ("succeeded" if auto_teardown else "pending")
+        assert bool(container_ids(run_id)) is not auto_teardown
+    finally:
+        assert client.post(f"/api/runs/{run_id}/teardown").status_code == 200
+
+
 def test_launch_validation_and_cross_origin(client):
     marker = "test-token-not-for-logs"
     invalid = client.post("/api/runs", json={"task_prompt": "A task", "github_token": marker})

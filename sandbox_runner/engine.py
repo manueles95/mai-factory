@@ -524,7 +524,7 @@ class SandboxRunner:
                 self.store.update(run_id, step=(step, "skipped"))
         finally:
             with self.gate:
-                if run["auto_teardown"] or cancelled.is_set():
+                if run["auto_teardown"] or (cancelled.is_set() and not self.stopping.is_set()):
                     try:
                         self._teardown(run_id)
                     except CommandError:
