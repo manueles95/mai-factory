@@ -468,6 +468,43 @@ def test_invalid_devin_api_base(client, base):
     assert response.json()["detail"][0]["loc"] == ["body", "devin_api_base"]
 
 
+def test_oversized_devin_prompt_prefix_is_rejected(client):
+    factory = {
+        "name": "Project", "repo_url": "https://github.com/team/project", "agent_mode": "devin",
+        "devin_prompt_prefix": "a" * 8000,
+    }
+    created = client.post("/api/factories", json=factory)
+    assert created.status_code == 201
+    factory_url = "/api/factories/" + created.json()["id"]
+    oversized = {"devin_prompt_prefix": "b" * 8001}
+    for method, path, fields in (
+        ("POST", "/api/runs", {"task_prompt": "Do work.", "agent_mode": "devin"}),
+        ("POST", "/api/factories", factory),
+        ("PATCH", factory_url, {}),
+        ("POST", factory_url + "/runs", {"task_prompt": "Do work."}),
+    ):
+        response = client.request(method, path, json={**fields, **oversized})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "devin_prompt_prefix"]
+    assert client.get(factory_url).json()["devin_prompt_prefix"] == factory["devin_prompt_prefix"]
+    assert client.get("/api/runs").json() == []
+
+
+def test_runner_rejects_oversized_full_prompt_before_posting(client, monkeypatch):
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("An oversized prompt must not be sent to Devin.")
+
+    monkeypatch.setattr(engine, "devin_request", unexpected_request)
+    run = client.app.state.runner.start({
+        "agent_mode": "devin", "repo_url": "https://github.com/team/project",
+        "base_branch": "main", "task_prompt": "Do work.", "devin_prompt_prefix": "a" * 30_000,
+    }, devin_api_key="fake-key")
+    result = wait_for(client, run["id"], terminal)
+    assert result["status"] == "failed"
+    assert result["steps"]["provision"]["status"] == "failed"
+    assert result["error"] == "Devin prompt exceeds the 30,000-character limit."
+
+
 def test_devin_manual_teardown_cancels_polling_without_docker(client, monkeypatch):
     polled = Event()
     monkeypatch.setattr(engine, "command", lambda *args, **kwargs: pytest.fail("Unexpected Docker command"))

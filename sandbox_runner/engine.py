@@ -385,8 +385,10 @@ class SandboxRunner:
             if not key:
                 raise CommandError("Devin API key is required. Set it in the factory config or DEVIN_API_KEY environment variable.")
             context = f"Repository: {run['repo_url']} (base branch: {run['base_branch']})"
-            prompt = "\n\n".join(filter(None, (run.get("devin_prompt_prefix"), context, run["task_prompt"])))
-            payload = {"prompt": prompt}
+            full_prompt = "\n\n".join(filter(None, (run.get("devin_prompt_prefix"), context, run["task_prompt"])))
+            if len(full_prompt) > 30_000:
+                raise CommandError("Devin prompt exceeds the 30,000-character limit.")
+            payload = {"prompt": full_prompt}
             if run.get("devin_playbook_id"):
                 payload["playbook_id"] = run["devin_playbook_id"]
             if run.get("factory_name"):

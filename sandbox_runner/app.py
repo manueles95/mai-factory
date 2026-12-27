@@ -41,7 +41,7 @@ class RunConfig(InputModel):
     devin_api_key: SecretStr | None = Field(default=None, max_length=512)
     devin_api_base: str = Field(default=DEVIN_API_BASE, max_length=2048)
     devin_playbook_id: str = ""
-    devin_prompt_prefix: str = ""
+    devin_prompt_prefix: str = Field(default="", max_length=8000)
     cpu_limit: float = Field(default=1, ge=0.25, le=4)
     memory_mb: int = Field(default=512, ge=128, le=4096)
     auto_teardown: bool = True
@@ -151,7 +151,7 @@ class RunOverrides(InputModel):
     devin_api_key: SecretStr | None = None
     devin_api_base: str | None = None
     devin_playbook_id: str | None = None
-    devin_prompt_prefix: str | None = None
+    devin_prompt_prefix: str | None = Field(default=None, max_length=8000)
     cpu_limit: float | None = None
     memory_mb: int | None = None
     auto_teardown: bool | None = None
