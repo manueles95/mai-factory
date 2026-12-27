@@ -1,19 +1,23 @@
-# Agent Sandbox Runner
+# MAI Factory
 
-Run a coding agent against a Git repository in its own Docker container. The dashboard follows provisioning, cloning, agent output, branch publication, and teardown. This first version is just the sandbox step; it does not plan projects or generate tickets.
+Save agent settings per Git repository and launch tasks with Devin or a local Docker sandbox. The viewer tracks run progress, logs, and pull requests.
 
 ## Quick start
 
-Requires Python 3.10+, Git, and a local Docker Engine accessible to the current user. From the project root:
+Requires Python 3.10+. Demo Agent and Custom Command also require Git and a local Docker Engine accessible to the current user. From the project root:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-docker build -f Dockerfile.sandbox -t agent-sandbox-base:latest .
+docker build -f Dockerfile.sandbox -t agent-sandbox-base:latest .  # Only for Docker modes
 .venv/bin/python -m uvicorn sandbox_runner.app:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
-Open [http://localhost:8000](http://localhost:8000) and click **Launch Sandbox**. The default demo uses a real local bare Git repository, writes the task to `AGENT_NOTES.md`, runs the sample's unittest, pushes the branch to the bare repository, records a local PR and diff, and removes the container. No credentials or network access are needed after building the image.
+Open [http://localhost:8000](http://localhost:8000). Click **+ New Factory** to save a repository, base branch, and agent settings. Select that factory to edit its config, view its runs, or **Launch Task**. A stopped factory won’t accept new runs until you start it. Use **All Runs** for history across repositories and one-off launches.
+
+New factories default to **Devin**, which does not use Docker. Enter a Devin API key or set `DEVIN_API_KEY` on the server, and use an API URL you trust. You can optionally add a playbook ID and repository instructions. The inspector links to the Devin session and any reported PR; **Stop Polling** stops tracking locally without stopping the hosted session. Factory credentials entered in the viewer are kept in memory and need to be re-entered after a restart.
+
+To try the Docker demo, open **All Runs** and click **Launch Sandbox**. The demo writes the task to `AGENT_NOTES.md`, runs the sample’s tests, and records a local PR and diff. No credentials or network access are needed after building the image.
 
 ### Run against another repository
 

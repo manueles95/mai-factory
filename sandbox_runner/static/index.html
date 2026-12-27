@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Agent Sandbox Runner</title>
+  <title>MAI Factory</title>
   <link rel="icon" href="/favicon.ico" type="image/svg+xml">
   <style>
     :root {
@@ -44,6 +44,7 @@
     .panel-head { padding: 15px 17px; justify-content: space-between; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
     .body { padding: 17px; }
     form { display: grid; gap: 10px; }
+    fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
     .presets { flex-wrap: wrap; }
     .presets button { font-size: 12px; padding: 6px 9px; }
     label { display: grid; gap: 4px; font-weight: 620; font-size: 12px; }
@@ -59,6 +60,13 @@
     .token-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
     .token-row button { min-width: 58px; font-size: 12px; }
     .counter { text-align: right; font-variant-numeric: tabular-nums; }
+    #factories { display: grid; gap: 4px; padding: 8px; max-height: 300px; overflow: auto; }
+    .factory-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+    .factory-row .run { width: 100%; grid-template-columns: minmax(0, 1fr); }
+    .factory-row > button:last-child:not(:only-child) { margin-inline: 4px; }
+    .factory-meta, .config-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .factory-summary { overflow-wrap: anywhere; }
+    .saved { color: var(--green); }
     #runs { display: grid; padding: 8px; gap: 4px; max-height: 310px; overflow: auto; }
     .run { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; text-align: left; gap: 8px; background: transparent; border-color: transparent; }
     .run[aria-pressed="true"] { border-color: #4e8a76; background: #172d2b; }
@@ -79,7 +87,7 @@
     .steps small { font-size: 11px; }
     .container-row { flex-wrap: wrap; min-height: 33px; }
     .danger { margin-left: auto; color: var(--red); }
-    .tabs { border-bottom: 1px solid var(--line); margin-top: 17px; }
+    .tabs { border-bottom: 1px solid var(--line); margin-top: 17px; flex-wrap: wrap; }
     .tabs button { background: transparent; color: var(--muted); border: 0; border-radius: 0; border-bottom: 2px solid transparent; }
     .tabs [aria-pressed="true"] { color: var(--text); border-color: var(--green); }
     pre { min-height: 220px; max-height: 460px; overflow: auto; margin: 12px 0 0; background: var(--inset); border: 1px solid var(--line); border-radius: 8px; padding: 13px; font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -105,21 +113,37 @@
 </head>
 <body>
   <header><div class="wrap topbar">
-    <div class="brand"><span class="mark" aria-hidden="true">&gt;_</span> Agent Sandbox Runner</div>
-    <div class="health"><span id="docker" class="pill">Checking Docker…</span><span id="active" class="pill">— active</span></div>
+    <div class="brand"><span class="mark" aria-hidden="true">&gt;_</span> MAI Factory</div>
+    <div class="health"><span id="running-factories" class="pill">— running factories</span><span id="docker" class="pill">Checking Docker…</span><span id="active" class="pill">— active containers</span></div>
   </div></header>
   <main class="wrap">
     <section class="intro">
       <div class="kicker">Developer workspace</div>
-      <h1>Run agents in disposable sandboxes</h1>
-      <p class="muted">Clone a repository, run an agent, and review the resulting branch and diff.</p>
+      <h1>Per-repo agent factories</h1>
+      <p class="muted">Save settings for each repository, launch tasks with Devin or Docker, and track the results.</p>
     </section>
     <div class="grid">
       <div class="stack">
+        <section class="panel" aria-labelledby="factories-title">
+          <div class="panel-head"><h2 id="factories-title">Factories</h2><button id="new-factory" type="button">+ New Factory</button></div>
+          <div id="factories">
+            <button id="all-runs" class="run" type="button" aria-pressed="true">All Runs</button>
+            <div id="factory-items"></div>
+          </div>
+          <p id="factories-error" class="body error" role="alert" hidden></p>
+          <p id="factory-toggle-error" class="body error" role="alert" hidden></p>
+        </section>
         <section class="panel" aria-labelledby="launch-title">
           <div class="panel-head"><h2 id="launch-title">Launch Sandbox</h2></div>
           <div class="body">
             <form id="launch" novalidate>
+              <div id="factory-summary" class="factory-summary" hidden>
+                <strong id="launch-factory-name"></strong>
+                <p id="launch-factory-repo" class="muted"></p>
+                <span id="launch-factory-mode" class="pill"></span>
+                <div id="launch-stopped" hidden><p class="error">This factory is stopped. Start it to launch a task.</p><button id="launch-start" type="button">Start Factory</button></div>
+              </div>
+              <fieldset id="ad-hoc">
               <div class="presets">
                 <button type="button" id="demo">Demo Local Repo</button>
                 <button type="button" id="github">Custom GitHub Repo</button>
@@ -127,15 +151,26 @@
               <label>Repo URL<input name="repo_url" value="demo://sample-app" placeholder="https://github.com/owner/repo" required maxlength="2048" aria-describedby="error-repo_url"><small id="error-repo_url" class="error" hidden></small></label>
               <div class="two launch-setup">
                 <label>Base Branch<input name="base_branch" value="main" required maxlength="200" aria-describedby="error-base_branch"><small id="error-base_branch" class="error" hidden></small></label>
-                <label>Agent Mode<select name="agent_mode" aria-describedby="error-agent_mode"><option value="demo_agent">Demo Agent</option><option value="custom_command">Custom Command</option></select><small id="error-agent_mode" class="error" hidden></small></label>
+                <label>Agent Mode<select name="agent_mode" aria-describedby="error-agent_mode"><option value="demo_agent">Demo Agent</option><option value="devin">Devin</option><option value="custom_command">Custom Command</option></select><small id="error-agent_mode" class="error" hidden></small></label>
               </div>
-              <label>Task Prompt<textarea name="task_prompt" required aria-describedby="prompt-count error-task_prompt">Record this testing note in AGENT_NOTES.md: Run the sample app tests with python -m unittest.</textarea><small id="prompt-count" class="counter" hidden></small><small id="error-task_prompt" class="error" hidden></small></label>
+              <fieldset id="launch-devin" hidden disabled>
+                <div class="token-field">
+                  <label for="launch-devin-key">Devin API Key (optional)</label>
+                  <div class="token-row"><input id="launch-devin-key" name="devin_api_key" type="password" autocomplete="off" maxlength="512" aria-describedby="launch-devin-key-help error-devin_api_key"><button type="button" data-secret="launch-devin-key" aria-controls="launch-devin-key" aria-label="Show Devin API key">Show</button></div>
+                  <small id="launch-devin-key-help">Leave blank to use the server’s DEVIN_API_KEY.</small>
+                  <small id="error-devin_api_key" class="error" hidden></small>
+                </div>
+                <label>Devin API Base URL<input name="devin_api_base" value="https://api.devin.ai/v1" required maxlength="2048" aria-describedby="error-devin_api_base"><small id="error-devin_api_base" class="error" hidden></small></label>
+                <label>Playbook ID (optional)<input name="devin_playbook_id" aria-describedby="error-devin_playbook_id"><small id="error-devin_playbook_id" class="error" hidden></small></label>
+                <label>Repo Instructions / Prompt Prefix (optional)<textarea name="devin_prompt_prefix" aria-describedby="error-devin_prompt_prefix"></textarea><small id="error-devin_prompt_prefix" class="error" hidden></small></label>
+              </fieldset>
+              <fieldset id="launch-docker">
               <label id="command-row" hidden>Custom Command<textarea name="custom_command" maxlength="8000" placeholder="python -m unittest" aria-describedby="command-help error-custom_command"></textarea><small id="command-help">Runs in /workspace. The prompt is available as SANDBOX_TASK.</small><small id="error-custom_command" class="error" hidden></small></label>
               <div class="token-field">
                 <label for="github-token">GitHub Token (optional)</label>
                 <div class="token-row">
                   <input id="github-token" name="github_token" type="password" autocomplete="off" maxlength="512" placeholder="Required for a live GitHub PR" aria-describedby="error-github_token">
-                  <button id="token-toggle" type="button" aria-controls="github-token" aria-label="Show GitHub token">Show</button>
+                  <button type="button" data-secret="github-token" aria-controls="github-token" aria-label="Show GitHub token">Show</button>
                 </div>
                 <small id="error-github_token" class="error" hidden></small>
               </div>
@@ -144,6 +179,9 @@
                 <label>Memory (MiB)<input name="memory_mb" type="number" min="128" max="4096" step="1" value="512" required aria-describedby="error-memory_mb"><small id="error-memory_mb" class="error" hidden></small></label>
               </div>
               <label class="check"><input name="auto_teardown" type="checkbox" checked> Auto-teardown after the run</label>
+              </fieldset>
+              </fieldset>
+              <label>Task Prompt<textarea name="task_prompt" required aria-describedby="prompt-count error-task_prompt">Record this testing note in AGENT_NOTES.md: Run the sample app tests with python -m unittest.</textarea><small id="prompt-count" class="counter" hidden></small><small id="error-task_prompt" class="error" hidden></small></label>
               <p id="launch-error" class="error" role="alert" hidden></p>
               <button class="primary" id="submit" type="submit">Launch Sandbox</button>
             </form>
@@ -154,23 +192,74 @@
           <div id="runs"><p class="empty">No runs yet.</p></div>
         </section>
       </div>
+      <div class="stack">
+      <section id="factory-config" class="panel" aria-labelledby="config-title" hidden>
+        <div class="panel-head"><h2 id="config-title">Factory Config</h2><span id="config-status" class="pill" hidden></span><button type="button" id="close-config" hidden>Cancel</button></div>
+        <div class="body">
+          <form id="config" novalidate>
+            <label>Name<input name="name" required maxlength="200" aria-describedby="config-error-name"><small id="config-error-name" class="error" hidden></small></label>
+            <label>Repo URL<input name="repo_url" placeholder="https://github.com/owner/repo" required maxlength="2048" aria-describedby="config-error-repo_url"><small id="config-error-repo_url" class="error" hidden></small></label>
+            <div class="two launch-setup">
+              <label>Base Branch<input name="base_branch" value="main" required maxlength="200" aria-describedby="config-error-base_branch"><small id="config-error-base_branch" class="error" hidden></small></label>
+              <label>Agent Mode<select name="agent_mode" aria-describedby="config-error-agent_mode"><option value="devin">Devin</option><option value="demo_agent">Demo Agent</option><option value="custom_command">Custom Command</option></select><small id="config-error-agent_mode" class="error" hidden></small></label>
+            </div>
+            <fieldset id="config-devin">
+              <div class="token-field">
+                <label for="config-devin-key">Devin API Key (optional)</label>
+                <div class="token-row"><input id="config-devin-key" name="devin_api_key" type="password" autocomplete="off" maxlength="512" aria-describedby="config-devin-key-state config-devin-key-help config-error-devin_api_key"><button type="button" data-secret="config-devin-key" aria-controls="config-devin-key" aria-label="Show Devin API key">Show</button></div>
+                <div><span id="config-devin-key-state" class="pill" hidden>Key configured</span></div>
+                <small id="config-devin-key-help">Leave blank to keep the current key or use DEVIN_API_KEY. Clearing removes only the factory key.</small>
+                <label id="clear-devin-row" class="check" hidden><input type="checkbox" id="clear-devin-key"> Clear factory key</label>
+                <small id="config-error-devin_api_key" class="error" hidden></small>
+              </div>
+              <label>Devin API Base URL<input name="devin_api_base" value="https://api.devin.ai/v1" required maxlength="2048" aria-describedby="config-error-devin_api_base"><small id="config-error-devin_api_base" class="error" hidden></small></label>
+              <label>Playbook ID (optional)<input name="devin_playbook_id" aria-describedby="config-error-devin_playbook_id"><small id="config-error-devin_playbook_id" class="error" hidden></small></label>
+              <label>Repo Instructions / Prompt Prefix (optional)<textarea name="devin_prompt_prefix" aria-describedby="config-error-devin_prompt_prefix"></textarea><small id="config-error-devin_prompt_prefix" class="error" hidden></small></label>
+            </fieldset>
+            <fieldset id="config-docker" hidden disabled>
+              <label id="config-command" hidden>Custom Command<textarea name="custom_command" maxlength="8000" aria-describedby="config-error-custom_command"></textarea><small id="config-error-custom_command" class="error" hidden></small></label>
+              <div class="token-field">
+                <label for="config-github-token">GitHub Token (optional)</label>
+                <div class="token-row"><input id="config-github-token" name="github_token" type="password" autocomplete="off" maxlength="512" aria-describedby="config-github-key-state config-error-github_token"><button type="button" data-secret="config-github-token" aria-controls="config-github-token" aria-label="Show GitHub token">Show</button></div>
+                <small id="config-github-key-state" hidden>Token configured. Leave blank to keep it.</small>
+                <label id="clear-github-row" class="check" hidden><input type="checkbox" id="clear-github-token"> Clear factory token</label>
+                <small id="config-error-github_token" class="error" hidden></small>
+              </div>
+              <div class="two">
+                <label>CPU Limit (cores)<input name="cpu_limit" type="number" min=".25" max="4" step="any" value="1" required aria-describedby="config-error-cpu_limit"><small id="config-error-cpu_limit" class="error" hidden></small></label>
+                <label>Memory (MB)<input name="memory_mb" type="number" min="128" max="4096" step="1" value="512" required aria-describedby="config-error-memory_mb"><small id="config-error-memory_mb" class="error" hidden></small></label>
+              </div>
+              <label class="check"><input name="auto_teardown" type="checkbox" checked> Auto-teardown after the run</label>
+            </fieldset>
+            <p id="config-error" class="error" role="alert" hidden></p>
+            <div class="config-actions">
+              <button id="save-config" class="primary" type="submit">Save Config</button>
+              <button id="config-toggle" type="button" hidden>Stop Factory</button>
+              <button id="delete-factory" class="danger" type="button" hidden>Delete Factory</button>
+              <span id="config-saved" class="saved" role="status"></span>
+            </div>
+          </form>
+        </div>
+      </section>
       <section id="inspector" class="panel inspector" aria-labelledby="inspector-title">
         <div class="panel-head"><h2 id="inspector-title">Live Run Inspector</h2><span id="state" class="pill" hidden></span></div>
         <div class="body">
-          <p id="inspector-empty" class="empty">Launch a sandbox or select a run to follow its progress.</p>
+          <p id="inspector-empty" class="empty">Launch a task or select a run to follow its progress.</p>
           <div id="details" hidden>
             <p><strong id="run-title"></strong></p>
             <p class="muted"><code id="run-repo"></code></p>
             <ol class="steps" id="steps" aria-label="Pipeline progress"></ol>
             <div class="container-row">
-              <span class="muted">Container</span><span id="container-state" class="pill"></span><code id="container-id"></code>
+              <span id="runtime-label" class="muted">Container</span><a id="devin-session-link" target="_blank" rel="noopener noreferrer" hidden>Devin Session ↗</a>
+              <span id="container-state" class="pill"></span><code id="container-id"></code>
               <button id="teardown" class="danger" type="button" hidden>Tear Down</button>
             </div>
             <p id="run-error" class="error" role="alert" hidden></p>
             <p id="teardown-error" class="error" role="alert" hidden></p>
             <div class="tabs" aria-label="Inspector view">
               <button id="logs-tab" type="button" aria-pressed="true" aria-controls="logs-view">Live Logs</button>
-              <button id="pr-tab" type="button" aria-pressed="false" aria-controls="pr-view">PR &amp; Diff</button>
+              <button id="diff-tab" type="button" aria-pressed="false" aria-controls="diff-view">Diff</button>
+              <button id="pr-tab" type="button" aria-pressed="false" aria-controls="pr-view">Pull Request</button>
             </div>
             <div id="logs-view">
               <pre id="logs" tabindex="0" aria-label="Run logs">Waiting for output…</pre>
@@ -181,19 +270,22 @@
                 <strong id="pr-title"></strong><code id="pr-commit"></code>
                 <span id="pr-body" class="muted"></span><a id="pr-link" target="_blank" rel="noopener noreferrer" hidden>Open GitHub pull request ↗</a>
               </div>
-              <pre id="diff" tabindex="0" aria-label="Git diff"></pre>
             </div>
+            <div id="diff-view" hidden><pre id="diff" tabindex="0" aria-label="Git diff"></pre></div>
           </div>
         </div>
       </section>
+      </div>
     </div>
   </main>
   <script>
     const $ = (id) => document.getElementById(id);
     const form = $('launch');
+    const config = $('config');
     const field = (name) => form.elements.namedItem(name);
-    const fieldErrors = [...form.querySelectorAll('[id^="error-"]')].map((node) => node.id.slice(6));
-    const required = { repo_url: 'Repo URL', base_branch: 'Base Branch', task_prompt: 'Task Prompt' };
+    const configField = (name) => config.elements.namedItem(name);
+    const modeLabels = { devin: 'Devin', demo_agent: 'Demo', custom_command: 'Custom' };
+    const required = { name: 'Name', repo_url: 'Repo URL', base_branch: 'Base Branch', task_prompt: 'Task Prompt' };
     const promptLimit = 8000;
     const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
     const snapshots = new Map();
@@ -205,6 +297,12 @@
     let selected = /^[a-f0-9]{32}$/.test(savedRun || '') ? savedRun : null;
     let runs = [];
     let listKey = '';
+    let factories = [];
+    let factoriesKey = '';
+    let factoryId = null;
+    let creatingFactory = false;
+    let factoryBusy = false;
+    let savedTimer;
     let pollTimer;
     let pollVersion = 0;
     let teardownBusy = false;
@@ -224,28 +322,59 @@
       $(id).textContent = message || '';
       $(id).hidden = !message;
     }
-    function fieldError(name, message) {
-      error('error-' + name, message);
-      if (message) field(name).setAttribute('aria-invalid', 'true');
-      else field(name).removeAttribute('aria-invalid');
+    function formError(node, name, message) {
+      const input = node.elements.namedItem(name);
+      const target = (node === config ? 'config-error-' : 'error-') + name;
+      if (!input || !$(target)) return false;
+      error(target, message);
+      if (message) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
+      return true;
     }
-    function errorsFromResponse(failure, submitted) {
+    function validateForm(node, promptTooLong = false) {
+      let firstInvalid;
+      for (const input of node.elements) {
+        if (!input.name) continue;
+        formError(node, input.name, '');
+        if (!input.willValidate) continue;
+        if (required[input.name]) input.value = input.value.trim();
+        let message;
+        if (input.name === 'task_prompt' && promptTooLong) message = 'Task Prompt must be 8,000 characters or fewer.';
+        else if (input.validity.valueMissing && required[input.name]) message = required[input.name] + ' is required.';
+        else if (!input.validity.valid) message = input.validationMessage;
+        if (message && formError(node, input.name, message)) firstInvalid ||= input;
+      }
+      firstInvalid?.focus();
+      return !firstInvalid;
+    }
+    function errorsFromResponse(node, failure) {
       let first;
       let general;
-      let handled = false;
       for (const issue of failure.issues || []) {
         const name = issue.loc?.[1];
-        if (issue.loc?.[0] === 'body' && fieldErrors.includes(name)) {
-          handled = true;
-          if (field(name).value !== submitted.get(name)) continue;
-          if (field(name).getAttribute('aria-invalid') !== 'true') fieldError(name, issue.msg);
-          first ||= field(name);
-        } else {
-          general ||= issue.msg;
-        }
+        const input = node.elements.namedItem(name);
+        if (issue.loc?.[0] === 'body' && input?.willValidate && formError(node, name, issue.msg)) first ||= input;
+        else general ||= issue.msg;
       }
-      if (general || !handled) error('launch-error', general || failure.message);
+      error(node === config ? 'config-error' : 'launch-error', general || (first ? '' : failure.message));
       first?.focus();
+    }
+    function formPayload(node) {
+      const payload = Object.fromEntries(new FormData(node));
+      if ('cpu_limit' in payload) {
+        payload.cpu_limit = Number(payload.cpu_limit);
+        payload.memory_mb = Number(payload.memory_mb);
+        payload.auto_teardown = node.elements.namedItem('auto_teardown').checked;
+      }
+      for (const name of ['devin_api_key', 'github_token']) {
+        const clear = name === 'devin_api_key' ? 'clear-devin-key' : 'clear-github-token';
+        if (name in payload && node === config && $(clear).checked) payload[name] = null;
+        else if (!payload[name]) delete payload[name];
+      }
+      return payload;
+    }
+    function jsonRequest(method, data) {
+      return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
     }
     async function api(path, options) {
       let response;
@@ -256,11 +385,163 @@
         failure.unreachable = true;
         throw failure;
       }
-      if (response.ok) return response.json();
+      if (response.ok) return response.status === 204 ? null : response.json();
       const result = await response.json().catch(() => ({}));
       const failure = new Error(typeof result.detail === 'string' ? result.detail : 'Request failed (' + response.status + ').');
       if (Array.isArray(result.detail)) failure.issues = result.detail;
       throw failure;
+    }
+    function factoryPath(id) {
+      return '/api/factories/' + encodeURIComponent(id);
+    }
+    function activeFactory() {
+      return factories.find((item) => item.id === factoryId);
+    }
+    function rememberFactory(factory) {
+      factories = [factory, ...factories.filter((item) => item.id !== factory.id)];
+    }
+    function renderFactories() {
+      const key = JSON.stringify([factoryId, factoryBusy, factories]);
+      if (key === factoriesKey) return;
+      factoriesKey = key;
+      const running = factories.filter((factory) => factory.status === 'running').length;
+      $('running-factories').textContent = running + (running === 1 ? ' running factory' : ' running factories');
+      $('all-runs').setAttribute('aria-pressed', String(!factoryId));
+      $('new-factory').disabled = factoryBusy;
+      $('all-runs').disabled = factoryBusy;
+      const rows = factories.map((factory) => {
+        const row = document.createElement('div');
+        row.className = 'factory-row';
+        const button = document.createElement('button');
+        button.className = 'run';
+        button.type = 'button';
+        button.disabled = factoryBusy;
+        button.setAttribute('aria-pressed', String(factory.id === factoryId));
+        const copy = document.createElement('span');
+        copy.className = 'run-copy';
+        const title = document.createElement('span');
+        title.className = 'run-name';
+        title.textContent = title.title = factory.name;
+        const repo = document.createElement('small');
+        repo.className = 'run-repo';
+        repo.textContent = repo.title = factory.repo_url;
+        const meta = document.createElement('span');
+        meta.className = 'factory-meta';
+        const mode = document.createElement('span');
+        mode.className = 'pill';
+        mode.textContent = modeLabels[factory.agent_mode];
+        const status = document.createElement('span');
+        status.className = 'pill';
+        pill(status, factory.status);
+        const count = document.createElement('small');
+        count.textContent = factory.run_count + (factory.run_count === 1 ? ' run' : ' runs');
+        meta.append(mode, status, count);
+        copy.append(title, repo, meta);
+        button.append(copy);
+        button.addEventListener('click', () => chooseFactory(factory.id));
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.textContent = factory.status === 'running' ? 'Stop' : 'Start';
+        toggle.disabled = factoryBusy;
+        toggle.setAttribute('aria-label', toggle.textContent + ' ' + factory.name);
+        toggle.addEventListener('click', () => toggleFactory(factory.id, 'factory-toggle-error'));
+        row.append(button, toggle);
+        return row;
+      });
+      $('factory-items').replaceChildren(...rows);
+    }
+    function updateFactoryControls() {
+      const factory = activeFactory();
+      const stopped = factory?.status === 'stopped';
+      $('ad-hoc').hidden = $('ad-hoc').disabled = Boolean(factory);
+      $('factory-summary').hidden = !factory;
+      $('launch-title').textContent = factory ? 'Launch Task' : 'Quick Ad-hoc Run';
+      $('submit').textContent = factory ? 'Launch Task' : 'Launch Sandbox';
+      $('submit').disabled = launchInFlight || stopped;
+      if (factory) {
+        $('launch-factory-name').textContent = factory.name;
+        $('launch-factory-repo').textContent = factory.repo_url + ' · ' + factory.base_branch;
+        $('launch-factory-mode').textContent = modeLabels[factory.agent_mode];
+      }
+      $('launch-stopped').hidden = !stopped;
+      $('launch-start').disabled = factoryBusy;
+      $('factory-config').hidden = !factory && !creatingFactory;
+      $('config-title').textContent = creatingFactory ? 'Create Factory' : 'Factory Config';
+      $('close-config').hidden = !creatingFactory;
+      $('close-config').disabled = factoryBusy;
+      for (const id of ['config-status', 'config-toggle', 'delete-factory']) $(id).hidden = !factory;
+      for (const id of ['save-config', 'config-toggle', 'delete-factory']) $(id).disabled = factoryBusy;
+      if (factory) {
+        pill($('config-status'), factory.status);
+        $('config-toggle').textContent = stopped ? 'Start Factory' : 'Stop Factory';
+      }
+      $('config-devin-key-state').hidden = !factory?.has_devin_api_key;
+      $('config-github-key-state').hidden = !factory?.has_github_token;
+      $('clear-devin-row').hidden = !factory;
+      $('clear-github-row').hidden = !factory?.has_github_token;
+    }
+    function populateConfig(factory) {
+      config.reset();
+      if (factory) {
+        for (const input of config.elements) {
+          if (!(input.name in factory)) continue;
+          if (input.type === 'checkbox') input.checked = factory[input.name];
+          else input.value = factory[input.name];
+        }
+      }
+      for (const input of config.elements) formError(config, input.name, '');
+      for (const id of ['config-devin-key', 'config-github-token']) {
+        $(id).readOnly = false;
+        showSecret(id, false);
+      }
+      error('config-error', '');
+      $('config-saved').textContent = '';
+      showMode(config);
+    }
+    function chooseFactory(id, create = false) {
+      if (factoryId === id && creatingFactory === create) return;
+      const changedScope = factoryId !== id;
+      factoryId = id;
+      creatingFactory = create;
+      launchConnectionError = false;
+      error('launch-error', '');
+      if (changedScope) {
+        if (id && field('task_prompt').value === field('task_prompt').defaultValue) field('task_prompt').value = '';
+        if (!id && !field('task_prompt').value) field('task_prompt').value = field('task_prompt').defaultValue;
+        updatePromptCount();
+        clearSelection();
+        runs = [];
+        renderList();
+      }
+      populateConfig(activeFactory());
+      renderFactories();
+      updateFactoryControls();
+      refresh();
+      if (create) configField('name').focus();
+    }
+    async function changeFactory(action, onSuccess, errorId) {
+      if (factoryBusy) return;
+      factoryBusy = true;
+      renderFactories();
+      updateFactoryControls();
+      error(errorId, '');
+      try {
+        onSuccess(await action());
+      } catch (failure) {
+        if (errorId === 'config-error') errorsFromResponse(config, failure);
+        else error(errorId, failure.message);
+      } finally {
+        factoryBusy = false;
+        renderFactories();
+        updateFactoryControls();
+        refresh();
+      }
+    }
+    function toggleFactory(id, errorId) {
+      const factory = factories.find((item) => item.id === id);
+      if (!factory) return;
+      const action = factory.status === 'running' ? '/stop' : '/start';
+      changeFactory(() => api(factoryPath(id) + action, { method: 'POST' }), rememberFactory, errorId);
     }
     function age(createdAt) {
       const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(createdAt)) / 60000));
@@ -322,6 +603,16 @@
       log.scrollTop = followLogs ? log.scrollHeight : logOffset;
       recordLogScroll();
     }
+    function link(node, value) {
+      let allowed = false;
+      try {
+        const url = new URL(value);
+        allowed = url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname));
+      } catch { /* No valid external link. */ }
+      node.hidden = !allowed;
+      if (allowed) node.href = value;
+      else node.removeAttribute('href');
+    }
     function renderDetails(run, switching = false) {
       if (switching) {
         followLogs = true;
@@ -346,27 +637,38 @@
         row.append(title, status);
         return row;
       }));
-      const container = run.container;
-      pill($('container-state'), container.status);
-      $('container-id').textContent = container.id ? container.id.slice(0, 12) : '';
-      $('container-id').title = container.id || '';
+      const session = run.devin_session;
+      const devin = run.agent_mode === 'devin' || Boolean(session);
+      const runtime = devin ? session : run.container;
+      const runtimeStatus = runtime?.status || 'not_started';
+      const pillState = devin ? ({
+        finished: 'succeeded', working: 'running', blocked: 'failed', expired: 'failed', suspend_requested: 'stopped',
+      }[runtimeStatus] || runtimeStatus) : runtimeStatus;
+      pill($('container-state'), pillState, label(runtimeStatus));
+      link($('devin-session-link'), session?.url);
+      $('runtime-label').textContent = devin ? 'Devin Session' : 'Container';
+      $('runtime-label').hidden = !$('devin-session-link').hidden;
+      $('container-id').textContent = runtime?.id ? (devin ? runtime.id : runtime.id.slice(0, 12)) : '';
+      $('container-id').title = runtime?.id || '';
       const queued = run.status === 'queued';
-      $('teardown').hidden = !queued && container.status !== 'running' && run.steps.teardown.status !== 'failed';
-      $('teardown').textContent = queued ? 'Cancel Run' : 'Tear Down';
+      $('teardown').hidden = devin ? !queued && run.status !== 'running'
+        : !queued && runtimeStatus !== 'running' && run.steps.teardown.status !== 'failed';
+      $('teardown').textContent = devin ? 'Stop Polling' : queued ? 'Cancel Run' : 'Tear Down';
       $('teardown').disabled = teardownBusy;
       error('run-error', run.error);
       if (logChanged) $('logs').textContent = logs;
       if (logChanged || switching) restoreLogScroll();
       const pr = run.pr;
-      $('pr-title').textContent = pr ? (pr.kind === 'local' ? 'Local PR: ' : '') + pr.title : 'No pull request recorded.';
-      $('pr-commit').textContent = pr ? pr.branch + ' · ' + pr.commit_sha : '';
-      $('pr-body').textContent = pr ? pr.body : '';
-      $('pr-link').hidden = !pr?.url?.startsWith('https://github.com/');
-      if (!$('pr-link').hidden) $('pr-link').href = pr.url;
-      if ($('diff').dataset.rendered !== run.diff) {
-        $('diff').dataset.rendered = run.diff;
+      $('pr-title').textContent = pr ? (pr.kind === 'local' ? 'Local PR: ' : '') + (pr.title || 'Pull request') : 'No pull request recorded.';
+      $('pr-commit').textContent = [pr?.branch, pr?.commit_sha].filter(Boolean).join(' · ');
+      $('pr-body').textContent = pr?.body || '';
+      link($('pr-link'), pr?.url);
+      $('pr-link').textContent = 'Open pull request ↗';
+      const diffText = run.diff || (devin ? 'No local diff. Open the pull request to review changes.' : 'No diff available.');
+      if ($('diff').dataset.rendered !== diffText) {
+        $('diff').dataset.rendered = diffText;
         const lines = document.createDocumentFragment();
-        for (const line of (run.diff || 'No diff available.').split('\n')) {
+        for (const line of diffText.split('\n')) {
           const span = document.createElement('span');
           span.className = 'diff-line';
           if (line.startsWith('@@')) span.classList.add('diff-hunk');
@@ -379,12 +681,21 @@
       }
     }
     function tab(name) {
-      const logs = name === 'logs';
-      $('logs-tab').setAttribute('aria-pressed', String(logs));
-      $('pr-tab').setAttribute('aria-pressed', String(!logs));
-      $('logs-view').hidden = !logs;
-      $('pr-view').hidden = logs;
-      if (logs) restoreLogScroll();
+      for (const id of ['logs', 'diff', 'pr']) {
+        $(id + '-tab').setAttribute('aria-pressed', String(name === id));
+        $(id + '-view').hidden = name !== id;
+      }
+      if (name === 'logs') restoreLogScroll();
+    }
+    function clearSelection() {
+      selected = null;
+      history.replaceState(null, '', location.pathname + location.search);
+      teardownBusy = false;
+      error('teardown-error', '');
+      $('details').hidden = true;
+      $('state').hidden = true;
+      $('inspector-empty').hidden = false;
+      $('inspector-empty').textContent = 'Launch a task or select a run to follow its progress.';
     }
     function select(id, scroll = true) {
       if (selected !== id) {
@@ -414,19 +725,32 @@
     async function refresh() {
       clearTimeout(pollTimer);
       const version = ++pollVersion;
-      const [health, runHistory] = await Promise.allSettled([api('/api/health'), api('/api/runs')]);
+      const scope = factoryId ? '?factory_id=' + encodeURIComponent(factoryId) : '';
+      const [health, runHistory, factoryList] = await Promise.allSettled([
+        api('/api/health'), api('/api/runs' + scope), api('/api/factories'),
+      ]);
       if (version !== pollVersion) return;
       const status = health.value;
       if (health.status === 'rejected') pill($('docker'), 'failed', 'Server unreachable');
       else if (status?.image_ready) pill($('docker'), 'succeeded', 'Docker ready');
       else if (status?.docker_available) pill($('docker'), 'running', 'Sandbox image missing');
       else pill($('docker'), 'failed', 'Docker unavailable');
-      $('active').textContent = (status?.active_containers ?? '—') + ' active';
+      $('active').textContent = (status?.active_containers ?? '—') + ' active containers';
       if (health.status === 'fulfilled' && launchConnectionError) {
         launchConnectionError = false;
         error('launch-error', '');
       }
       if (runHistory.status === 'fulfilled') runs = runHistory.value;
+      if (factoryList.status === 'fulfilled') {
+        factories = factoryList.value;
+        if (factoryId && !activeFactory() && !factoryBusy) {
+          chooseFactory(null);
+          return;
+        }
+        error('factories-error', '');
+      } else error('factories-error', factoryList.reason.message);
+      renderFactories();
+      updateFactoryControls();
       renderList();
       const inProgress = (item) => ['queued', 'running'].includes(item?.status);
       if (!selected && runHistory.status === 'fulfilled') {
@@ -451,17 +775,26 @@
       }
       pollTimer = setTimeout(refresh, inProgress(run) || runs.some(inProgress) ? 1000 : 3000);
     }
-    function showMode() {
-      const custom = field('agent_mode').value === 'custom_command';
-      $('command-row').hidden = !custom;
-      field('custom_command').required = custom;
-      fieldError('custom_command', '');
+    function showMode(node) {
+      const isConfig = node === config;
+      const prefix = isConfig ? 'config' : 'launch';
+      const mode = node.elements.namedItem('agent_mode').value;
+      const devin = mode === 'devin';
+      const custom = mode === 'custom_command';
+      $(prefix + '-devin').hidden = $(prefix + '-devin').disabled = !devin;
+      $(prefix + '-docker').hidden = $(prefix + '-docker').disabled = devin;
+      $(isConfig ? 'config-command' : 'command-row').hidden = !custom;
+      const command = node.elements.namedItem('custom_command');
+      command.required = custom;
+      command.disabled = !custom;
+      formError(node, 'custom_command', '');
     }
-    function showToken(visible) {
-      field('github_token').type = visible ? 'text' : 'password';
+    function showSecret(id, visible) {
+      $(id).type = visible ? 'text' : 'password';
+      const button = document.querySelector('[data-secret="' + id + '"]');
       const action = visible ? 'Hide' : 'Show';
-      $('token-toggle').textContent = action;
-      $('token-toggle').setAttribute('aria-label', action + ' GitHub token');
+      button.textContent = action;
+      button.setAttribute('aria-label', action + (id.includes('devin') ? ' Devin API key' : ' GitHub token'));
     }
     function updatePromptCount() {
       const length = [...field('task_prompt').value].length;
@@ -471,30 +804,76 @@
       counter.classList.toggle('error', length > promptLimit);
       return length;
     }
-    $('token-toggle').addEventListener('click', () => showToken(field('github_token').type === 'password'));
-    form.addEventListener('input', (event) => {
-      const name = event.target.name;
-      if (fieldErrors.includes(name)) fieldError(name, '');
-      if (name === 'repo_url') fieldError('github_token', '');
-      if (name === 'task_prompt') updatePromptCount();
+    for (const button of document.querySelectorAll('[data-secret]')) {
+      const id = button.dataset.secret;
+      button.addEventListener('click', () => showSecret(id, $(id).type === 'password'));
+    }
+    for (const [clear, input] of [['clear-devin-key', 'config-devin-key'], ['clear-github-token', 'config-github-token']]) {
+      $(clear).addEventListener('change', () => {
+        $(input).readOnly = $(clear).checked;
+        if ($(clear).checked) {
+          $(input).value = '';
+          showSecret(input, false);
+          formError(config, $(input).name, '');
+        }
+      });
+    }
+    for (const node of [form, config]) {
+      node.addEventListener('input', (event) => {
+        const name = event.target.name;
+        formError(node, name, '');
+        if (name === 'repo_url') formError(node, 'github_token', '');
+        if (name === 'task_prompt') updatePromptCount();
+      });
+      node.elements.namedItem('agent_mode').addEventListener('change', () => showMode(node));
+    }
+    $('all-runs').addEventListener('click', () => chooseFactory(null));
+    $('new-factory').addEventListener('click', () => chooseFactory(null, true));
+    $('close-config').addEventListener('click', () => chooseFactory(null));
+    $('launch-start').addEventListener('click', () => toggleFactory(factoryId, 'launch-error'));
+    $('config-toggle').addEventListener('click', () => toggleFactory(factoryId, 'config-error'));
+    $('delete-factory').addEventListener('click', () => {
+      const factory = activeFactory();
+      if (!factory || !window.confirm('Delete “' + factory.name + '”? Its run history will stay in All Runs.')) return;
+      changeFactory(() => api(factoryPath(factory.id), { method: 'DELETE' }), () => {
+        factories = factories.filter((item) => item.id !== factory.id);
+        chooseFactory(null);
+      }, 'config-error');
     });
-    field('agent_mode').addEventListener('change', showMode);
+    config.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (factoryBusy) return;
+      error('config-error', '');
+      $('config-saved').textContent = '';
+      if (!validateForm(config)) return;
+      const payload = formPayload(config);
+      const id = factoryId;
+      changeFactory(() => api(id ? factoryPath(id) : '/api/factories', jsonRequest(id ? 'PATCH' : 'POST', payload)), (factory) => {
+        rememberFactory(factory);
+        if (id) populateConfig(factory);
+        else chooseFactory(factory.id);
+        clearTimeout(savedTimer);
+        $('config-saved').textContent = 'Saved';
+        savedTimer = setTimeout(() => { $('config-saved').textContent = ''; }, 2500);
+      }, 'config-error');
+    });
     $('demo').addEventListener('click', () => {
       field('repo_url').value = 'demo://sample-app';
       field('base_branch').value = 'main';
       field('agent_mode').value = 'demo_agent';
       field('github_token').value = '';
-      for (const name of ['repo_url', 'base_branch', 'agent_mode', 'github_token']) fieldError(name, '');
-      showMode();
-      showToken(false);
+      for (const name of ['repo_url', 'base_branch', 'agent_mode', 'github_token']) formError(form, name, '');
+      showMode(form);
+      showSecret('github-token', false);
     });
     $('github').addEventListener('click', () => {
       field('repo_url').value = '';
       field('base_branch').value = 'main';
-      for (const name of ['repo_url', 'base_branch', 'github_token']) fieldError(name, '');
+      for (const name of ['repo_url', 'base_branch', 'github_token']) formError(form, name, '');
       field('repo_url').focus();
     });
     $('logs-tab').addEventListener('click', () => tab('logs'));
+    $('diff-tab').addEventListener('click', () => tab('diff'));
     $('pr-tab').addEventListener('click', () => tab('pr'));
     $('logs').addEventListener('scroll', recordLogScroll);
     $('jump-logs').addEventListener('click', () => {
@@ -504,53 +883,36 @@
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (launchInFlight) return;
+      if (launchInFlight || activeFactory()?.status === 'stopped') return;
       launchConnectionError = false;
       error('launch-error', '');
-      for (const name of fieldErrors) fieldError(name, '');
-      for (const name of Object.keys(required)) field(name).value = field(name).value.trim();
-      const promptTooLong = updatePromptCount() > promptLimit;
-      let firstInvalid;
-      for (const name of fieldErrors) {
-        const input = field(name);
-        if (name === 'task_prompt' && promptTooLong) {
-          fieldError(name, 'Task Prompt must be 8,000 characters or fewer.');
-          firstInvalid ||= input;
-          continue;
-        }
-        if (input.validity.valid) continue;
-        const message = input.validity.valueMissing && required[name] ? required[name] + ' is required.' : input.validationMessage;
-        fieldError(name, message);
-        firstInvalid ||= input;
-      }
-      if (firstInvalid) {
-        firstInvalid.focus();
-        return;
-      }
+      field('task_prompt').value = field('task_prompt').value.trim();
+      if (!validateForm(form, updatePromptCount() > promptLimit)) return;
       launchInFlight = true;
       const unlockAt = performance.now() + 450;
-      $('submit').disabled = true;
-      const submitted = new FormData(form);
-      const payload = Object.fromEntries(submitted);
-      payload.cpu_limit = Number(payload.cpu_limit);
-      payload.memory_mb = Number(payload.memory_mb);
-      payload.github_token = payload.github_token || null;
-      payload.auto_teardown = field('auto_teardown').checked;
+      updateFactoryControls();
+      const id = factoryId;
+      const endpoint = id ? factoryPath(id) + '/runs' : '/api/runs';
       try {
-        const run = await api('/api/runs', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-        });
-        field('github_token').value = '';
-        showToken(false);
+        const run = await api(endpoint, jsonRequest('POST', formPayload(form)));
+        if (!id) {
+          for (const key of ['github-token', 'launch-devin-key']) {
+            $(key).value = '';
+            showSecret(key, false);
+          }
+        }
         snapshots.set(run.id, run);
-        select(run.id);
+        if (id === factoryId) select(run.id);
+        else refresh();
       } catch (failure) {
-        launchConnectionError = Boolean(failure.unreachable);
-        errorsFromResponse(failure, submitted);
+        if (id === factoryId) {
+          launchConnectionError = Boolean(failure.unreachable);
+          errorsFromResponse(form, failure);
+        }
       } finally {
         setTimeout(() => {
           launchInFlight = false;
-          $('submit').disabled = false;
+          updateFactoryControls();
         }, Math.max(0, unlockAt - performance.now()));
       }
     });
@@ -572,6 +934,7 @@
         }
       }
     });
+    showMode(form);
     updatePromptCount();
     refresh();
   </script>
