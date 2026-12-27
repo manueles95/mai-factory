@@ -110,7 +110,8 @@ class RunConfig(InputModel):
     @field_validator("github_token")
     @classmethod
     def validate_token_repo(cls, value, info: ValidationInfo):
-        if value and "repo_url" in info.data and not github_repo(info.data["repo_url"]):
+        if (value and info.data.get("agent_mode") != "devin"
+                and "repo_url" in info.data and not github_repo(info.data["repo_url"])):
             raise ValueError("A GitHub token requires an https://github.com/OWNER/REPO URL.")
         return value
 

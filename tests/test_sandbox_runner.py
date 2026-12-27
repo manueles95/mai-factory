@@ -367,6 +367,25 @@ def test_factory_lifecycle_and_scoped_devin_runs(client, tmp_path, monkeypatch):
     assert client.get(f"/api/runs/{run['id']}").status_code == 200
 
 
+def test_factory_can_switch_to_devin_with_retained_github_token(client):
+    created = client.post("/api/factories", json={
+        "name": "Project", "repo_url": "https://github.com/team/project", "github_token": "test-token",
+    })
+    assert created.status_code == 201
+    url = "/api/factories/" + created.json()["id"]
+    assert created.json()["has_github_token"]
+
+    repo_url = "https://gitlab.com/team/project"
+    assert client.patch(url, json={"repo_url": repo_url}).status_code == 422
+    switched = client.patch(url, json={"agent_mode": "devin", "repo_url": repo_url})
+    assert switched.status_code == 200
+    assert switched.json()["agent_mode"] == "devin"
+    assert switched.json()["repo_url"] == repo_url
+    assert switched.json()["has_github_token"]
+    assert "test-token" not in switched.text
+    assert client.patch(url, json={"agent_mode": "demo_agent"}).status_code == 422
+
+
 @pytest.mark.parametrize("status", ["finished", "blocked", "expired", "stopped", "suspend_requested"])
 def test_devin_terminal_status_without_docker(client, monkeypatch, status):
     monkeypatch.setenv("DEVIN_API_KEY", "environment-secret")
